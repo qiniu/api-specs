@@ -24,6 +24,9 @@ paths:
       responses:
         "200":
           description: The resource usage metrics of the service
+          headers:
+            X-Envd-Cpus:
+              $ref: "#/components/headers/CPUStatus"
           content:
             application/json:
               schema:
@@ -69,6 +72,18 @@ paths:
             schema:
               type: object
               properties:
+                cpuCount:
+                  type: integer
+                  minimum: 1
+                  description: >-
+                    Target number of online guest CPUs. Recorded only after the other
+                    init operations succeed, then applied asynchronously. Requests with
+                    an older timestamp do not change the target; equal timestamps
+                    are accepted and reapply init data. Out-of-range
+                    targets and failures to persist the target do not fail init: the
+                    response remains 204 and X-Envd-Cpus includes a rejected reason,
+                    with the previously accepted target preserved. Ignored on non-Linux
+                    systems and in non-Firecracker mode, where the header is absent.
                 downloads:
                   type: array
                   description: Files to download into the sandbox before mounts and post-init actions run. Sources that respond to HTTP range requests are downloaded via concurrent range requests; otherwise a single streamed request is used.
@@ -108,6 +123,9 @@ paths:
       responses:
         "204":
           description: Init applied successfully (or skipped because the request timestamp is older than the last applied init)
+          headers:
+            X-Envd-Cpus:
+              $ref: "#/components/headers/CPUStatus"
         "400":
           description: Invalid request body, or a failure occurred while applying init data (e.g. a download, mount, or post-init action failed)
         "409":
@@ -192,6 +210,31 @@ paths:
           $ref: "#/components/responses/NotEnoughDiskSpace"
 
 components:
+  headers:
+    CPUStatus:
+      description: >-
+        JSON-encoded CPU state, present on successful /init and /metrics responses
+        in Linux Firecracker mode. Absent on error responses, non-Linux systems,
+        and in non-Firecracker mode. Fields are online (current online CPU count),
+        possible (possible CPU count), target (last accepted target, or 0 before
+        any target is set or restored), attempts (approximate number of reconcile
+        runs completed since the target was set, including runs already in progress
+        when the target changed and possible extra runs after convergence), and
+        writePendingMs (elapsed milliseconds of the current sysfs write, or 0 if
+        none is in progress). On /init only, rejected is an optional reason code:
+        out-of-range (target outside 1..possible), masks-unavailable (CPU masks
+        could not be read), persist-failed (target could not be saved), or
+        target-failed (other target errors). Detailed errors are logged, not
+        returned. Requests ignored because their timestamp is older return the
+        current CPU state without rejected; equal timestamps are accepted.
+        A rejected target still
+        permits a 204 response and leaves the previous target in effect. Acceptance
+        does not guarantee convergence; CPU hotplug failures are retried in the
+        background and logged.
+      schema:
+        type: string
+      example: '{"online":2,"possible":8,"target":4,"attempts":1,"writePendingMs":0}'
+
   securitySchemes:
     AccessTokenAuth:
       type: apiKey
