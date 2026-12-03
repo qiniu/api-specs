@@ -122,6 +122,7 @@ components:
       type: integer
       format: int32
       minimum: 1
+      maximum: 32
       description: CPU cores for the sandbox
     MemoryMB:
       type: integer
@@ -158,6 +159,19 @@ components:
       enum:
         - running
         - paused
+    SandboxCreationSource:
+      type: string
+      description: >-
+        Type of the base template used to create the sandbox. A snapshot build added to an existing regular template is reported as template. The value stays the same after pausing or resuming. Omitted when the type is unknown or the lookup fails, including on timeout.
+      enum:
+        - template
+        - snapshot
+      x-enum-varnames:
+        - SandboxCreationSourceTemplate
+        - SandboxCreationSourceSnapshot
+      x-enum-descriptions:
+        - Created from a regular template.
+        - Created from a published snapshot template.
     EnvVars:
       additionalProperties:
         type: string
@@ -329,6 +343,8 @@ components:
         templateID:
           type: string
           description: Identifier of the template from which is the sandbox created
+        source:
+          $ref: "#/components/schemas/SandboxCreationSource"
         alias:
           type: string
           description: Alias of the template
@@ -382,6 +398,8 @@ components:
         templateID:
           type: string
           description: Identifier of the template from which is the sandbox created
+        source:
+          $ref: "#/components/schemas/SandboxCreationSource"
         alias:
           type: string
           description: Alias of the template
@@ -452,9 +470,37 @@ components:
             type: string
           description: >-
             Names associated with the snapshot template, including its namespace when present.
+        buildID:
+          type: string
+          format: uuid
+          description: Identifier of the ready build selected for this snapshot.
+        cpuCount:
+          $ref: "#/components/schemas/CPUCount"
+        memoryMB:
+          $ref: "#/components/schemas/MemoryMB"
+        diskSizeMB:
+          $ref: "#/components/schemas/DiskSizeMB"
+        createdAt:
+          type: string
+          format: date-time
+          description: When the snapshot template was first created.
+        capturedAt:
+          type: string
+          format: date-time
+          description: When capture completed for the ready build selected for this snapshot.
+        objectStorageBytes:
+          type: integer
+          format: int64
+          description: >-
+            Recorded size in bytes of the incremental snapshot artifacts for the selected build. Omitted when the size has not been recorded.
     SandboxPauseRequest:
       type: object
       properties:
+        requireHealthyGuest:
+          type: boolean
+          default: false
+          description: >-
+            When true, require guest health before pausing. Strict guest health checks are currently unsupported and return 501 without pausing the sandbox.
         memory:
           type: boolean
           default: true
@@ -475,6 +521,10 @@ components:
       required:
         - templateID
       properties:
+        cpuCount:
+          allOf:
+            - $ref: "#/components/schemas/CPUCount"
+          description: Explicit CPU selection requires access enabled for the authenticated Qiniu account (403 otherwise). Online vCPU target, at most the team's per-sandbox CPU limit and the template's maxCpuCount. Defaults to the template CPU count; a resizable template's default is lowered to the team limit when necessary. Fixed-size templates accept only their CPU count.
         templateID:
           type: string
           description: Identifier of the required template
@@ -512,7 +562,7 @@ components:
         injections:
           type: array
           description: |
-            Injection rules to apply to outgoing HTTPS requests from the sandbox.
+            Injection rules and environment-variable injections for outgoing HTTPS requests.
             Each item is a discriminated union with a "type" field.
           maxItems: 20
           items:
@@ -525,10 +575,108 @@ components:
           maxItems: 20
           items:
             $ref: "#/components/schemas/SandboxResource"
+    NewSandboxV2:
+      type: object
+      description: Create a sandbox with authenticated Envd access. The template must support Envd authentication.
+      additionalProperties: false
+      required:
+        - templateID
+      properties:
+        cpuCount:
+          allOf:
+            - $ref: "#/components/schemas/CPUCount"
+          description: Explicit CPU selection requires access enabled for the authenticated Qiniu account (403 otherwise). Online vCPU target, at most the team's per-sandbox CPU limit and the template's maxCpuCount. Defaults to the template CPU count; a resizable template's default is lowered to the team limit when necessary. Fixed-size templates accept only their CPU count.
+        templateID:
+          type: string
+          description: Identifier of the required template
+        timeout:
+          type: integer
+          format: int32
+          minimum: 1
+          default: 300
+          description: Time to live for the sandbox in seconds.
+        autoPause:
+          type: boolean
+          default: false
+          description: Automatically pauses the sandbox after the timeout
+        autoPauseMemory:
+          type: boolean
+          default: true
+          description: >-
+            Controls the snapshot kind taken when the sandbox auto-pauses on timeout (only relevant when autoPause is true). When false, the auto-pause drops the in-memory state and persists only the filesystem (a filesystem-only snapshot); resuming it cold-boots (reboots) the sandbox from disk. Such a snapshot cannot be auto-resumed by traffic and must be resumed explicitly, so it cannot be combined with autoResume. Defaults to true (full memory snapshot).
+        autoResume:
+          $ref: "#/components/schemas/SandboxAutoResumeConfig"
+        allow_internet_access:
+          type: boolean
+          description: Allow sandbox to access the internet. When set to false, it behaves the same as specifying denyOut to 0.0.0.0/0 in the network config.
+        network:
+          $ref: "#/components/schemas/SandboxCreateNetworkV2"
+        metadata:
+          $ref: "#/components/schemas/SandboxMetadata"
+        envVars:
+          $ref: "#/components/schemas/EnvVars"
+        mcp:
+          $ref: "#/components/schemas/Mcp"
+        injections:
+          type: array
+          description: |
+            Injection rules and environment-variable injections for outgoing HTTPS requests.
+            Each item is a discriminated union with a "type" field.
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/SandboxInjection"
+        resources:
+          type: array
+          description: |
+            Resources to materialize for the sandbox before it starts.
+            Each item is a discriminated union with a "type" field.
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/SandboxResource"
+    SandboxCreateNetworkV2:
+      type: object
+      additionalProperties: false
+      properties:
+        allowPublicTraffic:
+          type: boolean
+          default: true
+          nullable: true
+          description: Specify if the sandbox URLs should be accessible only with authentication.
+        allowOut:
+          type: array
+          description: List of allowed CIDR blocks or IP addresses for egress traffic. Allowed addresses always take precedence over blocked addresses.
+          items:
+            type: string
+        denyOut:
+          type: array
+          description: List of denied CIDR blocks or IP addresses for egress traffic
+          items:
+            type: string
+        maskRequestHost:
+          type: string
+          description: Specify host mask which will be used for all sandbox requests
+    VariableInjectionLocation:
+      type: object
+      example:
+        header: true
+        body: false
+      description: >-
+        Locations where environment-variable injection placeholders may be replaced. Within an explicit object, omitted flags default to false and at least one flag must be true. Omitting the entire injection_location field in an input enables header replacement only.
+      properties:
+        header:
+          type: boolean
+          default: false
+          description: Replace placeholders in HTTP header values.
+        body:
+          type: boolean
+          default: false
+          description: >-
+            Replace placeholders in the request body. Requests requiring body scanning have a 1 MiB body limit and must use an uncompressed body.
     SandboxInjection:
       oneOf:
         - $ref: "#/components/schemas/InjectionById"
         - $ref: "#/components/schemas/HttpInjection"
+        - $ref: "#/components/schemas/VariableInjection"
         - $ref: "#/components/schemas/OpenaiInjection"
         - $ref: "#/components/schemas/AnthropicInjection"
         - $ref: "#/components/schemas/GeminiInjection"
@@ -539,6 +687,7 @@ components:
         mapping:
           id: "#/components/schemas/InjectionById"
           http: "#/components/schemas/HttpInjection"
+          environment_variable: "#/components/schemas/VariableInjection"
           openai: "#/components/schemas/OpenaiInjection"
           anthropic: "#/components/schemas/AnthropicInjection"
           gemini: "#/components/schemas/GeminiInjection"
@@ -638,6 +787,45 @@ components:
           maxProperties: 20
           additionalProperties:
             type: string
+    VariableInjection:
+      type: object
+      description: >-
+        Sandbox-scoped environment-variable injection. The sandbox receives an opaque placeholder in the named environment variable, and the outbound HTTPS proxy substitutes the real value only for allowed hosts and locations.
+      required:
+        - type
+        - secret_name
+        - secret_value
+        - allowed_hosts
+      properties:
+        type:
+          type: string
+          enum:
+            - environment_variable
+          description: Injection type identifier
+        secret_name:
+          type: string
+          maxLength: 256
+          pattern: '^[A-Za-z_][A-Za-z0-9_]*$'
+          description: >-
+            Environment variable name and stable injection identifier within the sandbox, up to 256 ASCII characters. Must be unique among environment-variable injections and must not conflict with an existing sandbox environment variable at creation.
+        secret_value:
+          type: string
+          minLength: 1
+          writeOnly: true
+          description: >-
+            Secret containing 1 to 4096 bytes when encoded as UTF-8, stored encrypted outside the sandbox and substituted by the outbound proxy.
+        allowed_hosts:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 253
+          description: >-
+            From 1 to 64 exact trusted domain names allowed to receive this secret value. Each domain must contain at least two labels of 1 to 63 ASCII letters, digits, or hyphens, with no leading or trailing hyphen, and be at most 253 characters overall. IP addresses, ports, URL schemes, trailing dots, and wildcards are not supported.
+        injection_location:
+          $ref: "#/components/schemas/VariableInjectionLocation"
     OpenaiInjection:
       type: object
       description: |
@@ -890,6 +1078,11 @@ components:
           description: New GitHub authorization token. This is currently the only supported Resource update.
     ResumedSandbox:
       properties:
+        cpuCount:
+          allOf:
+            - $ref: "#/components/schemas/CPUCount"
+          description: >-
+            Explicit CPU selection requires access enabled for the authenticated Qiniu account (403 otherwise). Online vCPU target when resuming a paused sandbox. Defaults to the snapshot CPU count, lowered to your team limit for resizable snapshots when necessary. An explicit target must fit maxCpuCount and your team limit. Fixed-size snapshots accept only their CPU count. An explicit count conflicts with a start already in flight.
         timeout:
           type: integer
           format: int32
@@ -905,6 +1098,11 @@ components:
       required:
         - timeout
       properties:
+        cpuCount:
+          allOf:
+            - $ref: "#/components/schemas/CPUCount"
+          description: >-
+            Explicit CPU selection requires access enabled for the authenticated Qiniu account (403 otherwise). Online vCPU target when resuming a paused sandbox. Defaults to the snapshot CPU count, lowered to your team limit for resizable snapshots when necessary. An explicit target must fit maxCpuCount and your team limit. Fixed-size snapshots accept only their CPU count. A running sandbox accepts only its current CPU count; an explicit count conflicts with a start already in flight.
         timeout:
           description: Timeout in seconds from the current time after which the sandbox should expire
           type: integer
@@ -913,6 +1111,16 @@ components:
     ConnectSandboxV2:
       type: object
       properties:
+        cpuCount:
+          allOf:
+            - $ref: "#/components/schemas/CPUCount"
+          description: >-
+            Explicit CPU selection requires access enabled for the authenticated Qiniu account (403 otherwise). Online vCPU target when resuming a paused sandbox. Defaults to the snapshot CPU count, lowered to your team limit for resizable snapshots when necessary. An explicit target must fit maxCpuCount and your team limit. Fixed-size snapshots accept only their CPU count. A running sandbox accepts only its current CPU count; an explicit count conflicts with a start already in flight.
+        memory:
+          type: boolean
+          default: true
+          description: >-
+            When false, request a cold boot from disk. For a snapshot containing memory, this discards guest memory, including writes that were not flushed to disk before pausing. Use memory restore to recover those writes, or pause in filesystem-only mode to flush the guest filesystem before capturing it. A filesystem-only snapshot always cold-boots. If the node cannot confirm cold boot for a snapshot containing memory, the request returns 503. An already-running sandbox is connected without restarting it.
         timeout:
           description: Timeout in seconds from the current time after which the sandbox should expire
           type: integer
@@ -938,6 +1146,10 @@ components:
         - names
         - buildStatus
       properties:
+        maxCpuCount:
+          allOf:
+            - $ref: "#/components/schemas/CPUCount"
+          description: Maximum vCPU capacity reserved in the template VM.
         templateID:
           type: string
           description: Identifier of the template
@@ -1100,6 +1312,10 @@ components:
         - cpuCount
         - memoryMB
       properties:
+        maxCpuCount:
+          allOf:
+            - $ref: "#/components/schemas/CPUCount"
+          description: Maximum vCPU capacity reserved in the template VM.
         buildID:
           type: string
           format: uuid
@@ -1242,6 +1458,10 @@ components:
           description: Whether the step should be forced to run regardless of the cache
     TemplateBuildRequestV3:
       properties:
+        maxCpuCount:
+          allOf:
+            - $ref: "#/components/schemas/CPUCount"
+          description: Maximum vCPU capacity reserved in the template VM. Requires CPU resizing access enabled for the authenticated Qiniu account (403 otherwise). Must be at least cpuCount, at most 32 and the team CPU limit, and either 1 or an even number. Supported for Firecracker templates.
         name:
           description: Name of the template. Can include a tag with colon separator (e.g. "my-template" or "my-template:v1"). If tag is included, it will be treated as if the tag was provided in the tags array.
           type: string
@@ -1617,7 +1837,7 @@ paths:
   /sandboxes:
     get:
       operationId: listSandboxes
-      description: List all running sandboxes
+      description: List all running sandboxes, including their creation source when known.
       tags: [sandboxes]
       security:
         - ApiKeyAuth: []
@@ -1667,6 +1887,8 @@ paths:
             schema:
               $ref: "#/components/schemas/NewSandbox"
       responses:
+        "403":
+          $ref: "#/components/responses/403"
         "201":
           description: The sandbox was created successfully
           content:
@@ -1766,6 +1988,105 @@ paths:
           $ref: "#/components/responses/401"
         "400":
           $ref: "#/components/responses/400"
+        "500":
+          $ref: "#/components/responses/500"
+    post:
+      operationId: createSandboxV2
+      summary: Create sandbox (v2)
+      description: Create a sandbox from a template with authenticated Envd access. The default timeout is 300 seconds.
+      tags: [sandboxes]
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: >-
+            Identifies one logical sandbox creation within the authenticated team. When idempotency is enabled, matching retries replay the saved response during the configured retention window. A response with Should-Retry: true tells the client to retry with the same key and request.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+            pattern: "^[a-z0-9-]+$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewSandboxV2"
+      responses:
+        "201":
+          description: The sandbox was created successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "400":
+          $ref: "#/components/responses/400"
+        "401":
+          $ref: "#/components/responses/401"
+        "403":
+          $ref: "#/components/responses/403"
+        "404":
+          description: One or more requested resources or injection rules could not be found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "408":
+          description: Sandbox creation timed out.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: >-
+            The original request is still running (`idempotency_in_progress`), or the key was used with different parameters (`idempotency_request_mismatch`).
+          headers:
+            Should-Retry:
+              description: True while the original request is in progress, false for a parameter mismatch.
+              schema:
+                type: boolean
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: The outcome of a previous attempt using this key is unknown (`idempotency_outcome_unknown`).
+          headers:
+            Should-Retry:
+              description: False because the previous attempt could have created a sandbox.
+              schema:
+                type: boolean
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: The team has reached its concurrent sandbox limit.
+          headers:
+            Should-Retry:
+              description: Retry the same request once team capacity is available.
+              schema:
+                type: boolean
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: >-
+            Sandbox creation or its idempotency result is unavailable. Capacity refusals use `sandbox_capacity_unavailable`.
+          headers:
+            Should-Retry:
+              description: >-
+                When true, retry the same request with the original Idempotency-Key. When false, retrying will not resolve the error.
+              required: false
+              schema:
+                type: boolean
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/500"
   /sandboxes/metrics:
@@ -1943,11 +2264,16 @@ paths:
               $ref: "#/components/schemas/SandboxSnapshotRequest"
       responses:
         "201":
-          description: Snapshot created successfully
+          description: >-
+            Snapshot created successfully. Returns `snapshotID` and `names`. Build details and sizes are available from `GET /snapshots`.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/SnapshotInfo"
+              example:
+                snapshotID: "my-team/workspace:v1"
+                names:
+                  - "my-team/workspace"
         "400":
           $ref: "#/components/responses/400"
         "401":
@@ -2049,6 +2375,12 @@ paths:
           $ref: "#/components/responses/401"
         "500":
           $ref: "#/components/responses/500"
+        "501":
+          description: Strict guest health checks are unsupported. The sandbox was not paused.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /sandboxes/{sandboxID}/resume:
     post:
       operationId: resumeSandbox
@@ -2066,12 +2398,16 @@ paths:
             schema:
               $ref: "#/components/schemas/ResumedSandbox"
       responses:
+        "403":
+          $ref: "#/components/responses/403"
         "201":
           description: The sandbox was resumed successfully
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Sandbox"
+        "400":
+          $ref: "#/components/responses/400"
         "409":
           $ref: "#/components/responses/409"
         "404":
@@ -2097,6 +2433,8 @@ paths:
             schema:
               $ref: "#/components/schemas/ConnectSandbox"
       responses:
+        "403":
+          $ref: "#/components/responses/403"
         "200":
           description: The sandbox was already running
           content:
@@ -2116,7 +2454,7 @@ paths:
         "404":
           $ref: "#/components/responses/404"
         "409":
-          description: Sandbox is changing state
+          description: Sandbox is changing state or the requested CPU count differs from the running sandbox
         "500":
           $ref: "#/components/responses/500"
   /v2/sandboxes/{sandboxID}/connect:
@@ -2135,6 +2473,8 @@ paths:
             schema:
               $ref: "#/components/schemas/ConnectSandboxV2"
       responses:
+        "403":
+          $ref: "#/components/responses/403"
         "200":
           description: The sandbox was already running
           content:
@@ -2154,9 +2494,20 @@ paths:
         "404":
           $ref: "#/components/responses/404"
         "409":
-          description: Sandbox is changing state
+          description: >-
+            The sandbox is changing state, an explicit resume option conflicts with a start in progress, or the requested CPU count differs from the running sandbox. A cold-boot request that conflicts with a start in progress uses `sandbox_start_in_flight`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/500"
+        "503":
+          description: The node could not confirm that the sandbox cold-booted (`sandbox_filesystem_boot_unconfirmed`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /sandboxes/{sandboxID}/timeout:
     post:
       operationId: updateSandboxTimeout
@@ -2219,8 +2570,9 @@ paths:
     get:
       operationId: getSandboxInjections
       description: |
-        Retrieve the sandbox's current runtime injection rules.
+        Retrieve the sandbox's current runtime injection rules and environment-variable injection metadata.
         Sensitive fields (api_key, token, headers) are returned masked – the first few characters are shown followed by "****".
+        Environment-variable injection secret values and placeholders are omitted.
         InjectionById references are returned as type: id with the rule ID.
       tags: [sandboxes]
       security:
@@ -2249,7 +2601,8 @@ paths:
           $ref: "#/components/responses/500"
     put:
       operationId: updateSandboxInjections
-      description: Replace the sandbox's runtime injection rules (API key headers, etc.). This fully replaces any existing injection configuration. Changes take effect immediately for new outbound HTTPS connections.
+      description: >-
+        Replace the sandbox's runtime injection configuration. Environment-variable injections with existing secret_name values retain their placeholders; omitted entries are revoked. Adding or renaming secret_name values on a running or paused sandbox returns 400. Ordinary injection rule changes take effect on new outbound HTTPS connections. Environment-variable secret updates take effect on subsequent requests over already intercepted HTTPS connections as well. Requests already being processed may complete using the previous values.
       tags: [sandboxes]
       security:
         - ApiKeyAuth: []
@@ -2266,7 +2619,7 @@ paths:
               properties:
                 injections:
                   type: array
-                  description: New injection rules. Fully replaces the existing configuration.
+                  description: New injection configuration. Fully replaces the existing user-owned configuration.
                   items:
                     $ref: "#/components/schemas/SandboxInjection"
       responses:
@@ -2278,6 +2631,12 @@ paths:
           $ref: "#/components/responses/401"
         "404":
           $ref: "#/components/responses/404"
+        "409":
+          description: Sandbox state transition conflicts with the injection update
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/500"
   /sandboxes/{sandboxID}/resources:
@@ -2389,6 +2748,8 @@ paths:
             schema:
               $ref: "#/components/schemas/TemplateBuildRequestV3"
       responses:
+        "403":
+          $ref: "#/components/responses/403"
         "202":
           description: The build was requested successfully
           content:
@@ -2659,6 +3020,10 @@ paths:
             schema:
               $ref: "#/components/schemas/TemplateBuildStartV2"
       responses:
+        "400":
+          $ref: "#/components/responses/400"
+        "403":
+          $ref: "#/components/responses/403"
         "202":
           description: The build has started
         "401":
